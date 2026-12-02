@@ -100,7 +100,8 @@ input[readonly] { color: #a6adc8; cursor: default; }
 <div class="hint">
   &#x2022; 「入力」ボタン後にキーを押すか、ホットキー欄に直接 AHK 記法で入力してください<br>
   &#x2022; 記法例: !v = Alt+V ／ ^v = Ctrl+V ／ ^!v = Ctrl+Alt+V ／ +F1 = Shift+F1 ／ #v = Win+V<br>
-  &#x2022; プロセス名はタスクマネージャー「詳細」タブで確認できます
+  &#x2022; プロセス名はタスクマネージャー「詳細」タブで確認できます<br>
+  &#x2022; !v はアプリ音量UIが使用中。ブーストには別のキー（既定 !b）を割り当ててください
 </div>
 
 <script type="text/javascript">
@@ -108,13 +109,9 @@ var INI_PATH = (function() {
     var src = location.href.replace(/^file:\/{3}/, "").replace(/\//g, "\\");
     return src.replace(/[^\\]+$/, "") + "VolumeBoost.ini";
 })();
-
 var fso = new ActiveXObject("Scripting.FileSystemObject");
 
-// 修飾キーのVKコード（単体では無視）
 var MOD_VKS = {16:1,17:1,18:1,91:1,92:1,160:1,161:1,162:1,163:1,164:1,165:1};
-
-// VK → AHKキー名テーブル
 var VK_MAP = {
     8:"Backspace",9:"Tab",13:"Enter",19:"Pause",20:"CapsLock",
     27:"Escape",32:"Space",33:"PgUp",34:"PgDn",35:"End",36:"Home",
@@ -129,29 +126,20 @@ var VK_MAP = {
 };
 
 var capturingId   = null;
-var pendingMods   = {};   // 現在押されている修飾キーを keydown/keyup で追跡
+var pendingMods   = {};
 var rowCount      = 0;
 
-// ── 修飾キーを keydown/keyup で常時追跡 ──────────────────────────────────────
-// AltキーはHTAのメニューと干渉するため e.altKey が信頼できないケースがある。
-// そのため全キーの押下・離上をグローバルで監視して独自に状態を管理する。
+// Modifier state is tracked from keydown/keyup because e.altKey is unreliable in an HTA (Alt interacts with the menu).
 document.onkeydown = function(e) {
     var vk = e.keyCode;
     if (MOD_VKS[vk]) { pendingMods[vk] = true; return false; }
     if (capturingId === null) return;
+    if (vk === 27) { cancelCapture(); e.returnValue = false; return false; }   // Esc
 
-    // Esc = キャンセル
-    if (vk === 27) { cancelCapture(); e.returnValue = false; return false; }
-
-    // 修飾フラグを独自追跡値から構築
     var mods = "";
-    // Win: 91, 92
     if (pendingMods[91] || pendingMods[92]) mods += "#";
-    // Alt: 18, 164, 165
     if (pendingMods[18] || pendingMods[164] || pendingMods[165]) mods += "!";
-    // Ctrl: 17, 162, 163
     if (pendingMods[17] || pendingMods[162] || pendingMods[163]) mods += "^";
-    // Shift: 16, 160, 161
     if (pendingMods[16] || pendingMods[160] || pendingMods[161]) mods += "+";
 
     var key = VK_MAP[vk];
@@ -164,26 +152,24 @@ document.onkeydown = function(e) {
     var hkInput = document.getElementById("hk_" + capturingId);
     if (hkInput) hkInput.value = mods + key;
     finishCapture();
-
     e.returnValue = false;
     return false;
 };
 
 document.onkeyup = function(e) {
     delete pendingMods[e.keyCode];
-    // Altキーを離した時点でメニューが開くのを防ぐ
+    // Releasing Alt would otherwise open the window menu.
     if (e.keyCode === 18 || e.keyCode === 164 || e.keyCode === 165) {
         e.returnValue = false;
         return false;
     }
 };
 
-// システムキーイベント（Altなど）も捕捉
 document.onsyskeydown = function(e) { return document.onkeydown(e); };
 document.onsyskeyup   = function(e) { return document.onkeyup(e); };
 
 function startCapture(btn, id) {
-    cancelCapture();   // 他の待機があればリセット
+    cancelCapture();
     capturingId = id;
     pendingMods = {};
     btn.className = "btn-sm btn-capture listening";
@@ -210,7 +196,6 @@ function resetCaptureUI() {
     }
 }
 
-// ── 行追加・削除 ──────────────────────────────────────────────────────────────
 function addRow(proc, factor, hk) {
     proc   = proc   || "";
     factor = factor !== undefined ? factor : "5";
@@ -221,7 +206,7 @@ function addRow(proc, factor, hk) {
     tr.innerHTML =
         "<td class=\"col-proc\">"   + "<input type=\"text\"   id=\"proc_"   + id + "\" value=\"" + esc(proc)   + "\" placeholder=\"例: vlc.exe\"></td>" +
         "<td class=\"col-factor\">" + "<input type=\"number\" id=\"factor_" + id + "\" value=\"" + esc(factor) + "\" min=\"1\" max=\"20\"></td>" +
-        "<td class=\"col-hk\">"     + "<input type=\"text\"   id=\"hk_"     + id + "\" value=\"" + esc(hk)     + "\" placeholder=\"例: !v\"></td>" +
+        "<td class=\"col-hk\">"     + "<input type=\"text\"   id=\"hk_"     + id + "\" value=\"" + esc(hk)     + "\" placeholder=\"例: !b\"></td>" +
         "<td class=\"col-cap\">"    + "<button class=\"btn-sm btn-capture\" id=\"cap_" + id + "\" onclick=\"startCapture(this," + id + ")\">入力</button></td>" +
         "<td class=\"col-del\">"    + "<button class=\"btn-sm btn-del\" onclick=\"delRow(" + id + ")\">削除</button></td>";
     document.getElementById("tbody").appendChild(tr);
@@ -234,7 +219,6 @@ function delRow(id) {
 
 function esc(s) { return String(s).replace(/&/g,"&amp;").replace(/"/g,"&quot;"); }
 
-// ── INI 読み込み ──────────────────────────────────────────────────────────────
 function readINI() {
     if (!fso.FileExists(INI_PATH)) { addRow(); return; }
     try {
@@ -250,15 +234,38 @@ function readINI() {
                 entries[sec][m[1].trim().toLowerCase()] = m[2].trim();
             }
         }
-        if (!order.length) { addRow(); return; }
+        var added = 0;
         for (var j = 0; j < order.length; j++) {
+            if (!/^Entry\d+$/i.test(order[j])) continue;   // [General] and [Volumes] are not boost entries
             var e = entries[order[j]];
             addRow(e["targetprocess"]||"", e["boostfactor"]||"5", e["hotkey"]||"");
+            added++;
         }
+        if (!added) addRow();
     } catch(ex) { addRow(); }
 }
 
-// ── INI 保存 ──────────────────────────────────────────────────────────────────
+// Saving rewrites the file, so carry over every section other than [EntryN] ([General], [Volumes]).
+function readOtherSections() {
+    if (!fso.FileExists(INI_PATH)) return "";
+    try {
+        var f = fso.OpenTextFile(INI_PATH, 1, false, -1);
+        var src = f.ReadAll().split(/\r?\n/);
+        f.Close();
+        var keep = false, out = "";
+        for (var i = 0; i < src.length; i++) {
+            var t = src[i].replace(/^\s+|\s+$/g, ""), m;
+            if (m = t.match(/^\[(.+)\]$/)) {
+                keep = !/^Entry\d+$/i.test(m[1]);
+                if (keep) out += "[" + m[1] + "]\r\n";
+                continue;
+            }
+            if (keep && t !== "") out += t + "\r\n";
+        }
+        return out;
+    } catch(ex) { return ""; }
+}
+
 function saveSettings() {
     cancelCapture();
     var rows = document.getElementById("tbody").rows;
@@ -275,6 +282,7 @@ function saveSettings() {
         lines += "[Entry" + (i+1) + "]\r\nTargetProcess=" + p +
                  "\r\nBoostFactor=" + fac + "\r\nHotkey=" + hk + "\r\n";
     }
+    lines += readOtherSections();
     try {
         var f = fso.CreateTextFile(INI_PATH, true, true);
         f.Write(lines);

@@ -98,9 +98,10 @@ input[readonly] { color: #a6adc8; cursor: default; }
 </div>
 <div class="status" id="status"></div>
 <div class="hint">
-  &#x2022; Click "Input" then press a key, or type directly in AHK notation.<br>
+  &#x2022; Click "Record" and press a key, or type the hotkey in AHK notation.<br>
   &#x2022; Examples: !v = Alt+V / ^v = Ctrl+V / ^!v = Ctrl+Alt+V / +F1 = Shift+F1 / #v = Win+V<br>
-  &#x2022; Process names can be found in Task Manager's "Details" tab.
+  &#x2022; Process names are listed on the "Details" tab of Task Manager.<br>
+  &#x2022; By default, !v opens the volume window, so use another key for the boost (default: !b).
 </div>
 
 <script type="text/javascript">
@@ -110,9 +111,7 @@ var INI_PATH = (function() {
 })();
 var fso = new ActiveXObject("Scripting.FileSystemObject");
 
-// 修飾キーのVKコード（単体では無視）
 var MOD_VKS = {16:1,17:1,18:1,91:1,92:1,160:1,161:1,162:1,163:1,164:1,165:1};
-// VK → AHKキー名テーブル
 var VK_MAP = {
     8:"Backspace",9:"Tab",13:"Enter",19:"Pause",20:"CapsLock",
     27:"Escape",32:"Space",33:"PgUp",34:"PgDn",35:"End",36:"Home",
@@ -130,13 +129,12 @@ var capturingId   = null;
 var pendingMods   = {};
 var rowCount      = 0;
 
-// ── 修飾キーを keydown/keyup で常時追跡 ──────────────────────────────────────
+// Modifier state is tracked from keydown/keyup because e.altKey is unreliable in an HTA (Alt interacts with the menu).
 document.onkeydown = function(e) {
     var vk = e.keyCode;
     if (MOD_VKS[vk]) { pendingMods[vk] = true; return false; }
     if (capturingId === null) return;
-    // Esc = キャンセル
-    if (vk === 27) { cancelCapture(); e.returnValue = false; return false; }
+    if (vk === 27) { cancelCapture(); e.returnValue = false; return false; }   // Esc
 
     var mods = "";
     if (pendingMods[91] || pendingMods[92]) mods += "#";
@@ -160,6 +158,7 @@ document.onkeydown = function(e) {
 
 document.onkeyup = function(e) {
     delete pendingMods[e.keyCode];
+    // Releasing Alt would otherwise open the window menu.
     if (e.keyCode === 18 || e.keyCode === 164 || e.keyCode === 165) {
         e.returnValue = false;
         return false;
@@ -170,7 +169,7 @@ document.onsyskeydown = function(e) { return document.onkeydown(e); };
 document.onsyskeyup   = function(e) { return document.onkeyup(e); };
 
 function startCapture(btn, id) {
-    cancelCapture();   
+    cancelCapture();
     capturingId = id;
     pendingMods = {};
     btn.className = "btn-sm btn-capture listening";
@@ -193,11 +192,10 @@ function resetCaptureUI() {
     var btns = document.querySelectorAll(".btn-capture");
     for (var i = 0; i < btns.length; i++) {
         btns[i].className = "btn-sm btn-capture";
-        btns[i].innerText  = "Input";
+        btns[i].innerText  = "Record";
     }
 }
 
-// ── 行追加・削除 ──────────────────────────────────────────────────────────────
 function addRow(proc, factor, hk) {
     proc   = proc   || "";
     factor = factor !== undefined ? factor : "5";
@@ -208,8 +206,8 @@ function addRow(proc, factor, hk) {
     tr.innerHTML =
         "<td class=\"col-proc\">"   + "<input type=\"text\"   id=\"proc_"   + id + "\" value=\"" + esc(proc)   + "\" placeholder=\"e.g., vlc.exe\"></td>" +
         "<td class=\"col-factor\">" + "<input type=\"number\" id=\"factor_" + id + "\" value=\"" + esc(factor) + "\" min=\"1\" max=\"20\"></td>" +
-        "<td class=\"col-hk\">"     + "<input type=\"text\"   id=\"hk_"     + id + "\" value=\"" + esc(hk)     + "\" placeholder=\"e.g., !v\"></td>" +
-        "<td class=\"col-cap\">"    + "<button class=\"btn-sm btn-capture\" id=\"cap_" + id + "\" onclick=\"startCapture(this," + id + ")\">Input</button></td>" +
+        "<td class=\"col-hk\">"     + "<input type=\"text\"   id=\"hk_"     + id + "\" value=\"" + esc(hk)     + "\" placeholder=\"e.g., !b\"></td>" +
+        "<td class=\"col-cap\">"    + "<button class=\"btn-sm btn-capture\" id=\"cap_" + id + "\" onclick=\"startCapture(this," + id + ")\">Record</button></td>" +
         "<td class=\"col-del\">"    + "<button class=\"btn-sm btn-del\" onclick=\"delRow(" + id + ")\">Delete</button></td>";
     document.getElementById("tbody").appendChild(tr);
 }
@@ -221,7 +219,6 @@ function delRow(id) {
 
 function esc(s) { return String(s).replace(/&/g,"&amp;").replace(/"/g,"&quot;"); }
 
-// ── INI 読み込み ──────────────────────────────────────────────────────────────
 function readINI() {
     if (!fso.FileExists(INI_PATH)) { addRow(); return; }
     try {
@@ -237,36 +234,60 @@ function readINI() {
                 entries[sec][m[1].trim().toLowerCase()] = m[2].trim();
             }
         }
-        if (!order.length) { addRow(); return; }
+        var added = 0;
         for (var j = 0; j < order.length; j++) {
+            if (!/^Entry\d+$/i.test(order[j])) continue;   // [General] and [Volumes] are not boost entries
             var e = entries[order[j]];
             addRow(e["targetprocess"]||"", e["boostfactor"]||"5", e["hotkey"]||"");
+            added++;
         }
+        if (!added) addRow();
     } catch(ex) { addRow(); }
 }
 
-// ── INI 保存 ──────────────────────────────────────────────────────────────────
+// Saving rewrites the file, so carry over every section other than [EntryN] ([General], [Volumes]).
+function readOtherSections() {
+    if (!fso.FileExists(INI_PATH)) return "";
+    try {
+        var f = fso.OpenTextFile(INI_PATH, 1, false, -1);
+        var src = f.ReadAll().split(/\r?\n/);
+        f.Close();
+        var keep = false, out = "";
+        for (var i = 0; i < src.length; i++) {
+            var t = src[i].replace(/^\s+|\s+$/g, ""), m;
+            if (m = t.match(/^\[(.+)\]$/)) {
+                keep = !/^Entry\d+$/i.test(m[1]);
+                if (keep) out += "[" + m[1] + "]\r\n";
+                continue;
+            }
+            if (keep && t !== "") out += t + "\r\n";
+        }
+        return out;
+    } catch(ex) { return ""; }
+}
+
 function saveSettings() {
     cancelCapture();
     var rows = document.getElementById("tbody").rows;
-    if (!rows.length) { alert("No apps added."); return; }
+    if (!rows.length) { alert("Add at least one app."); return; }
     var lines = "";
     for (var i = 0; i < rows.length; i++) {
         var id  = rows[i].id.replace("row_","");
         var p   = document.getElementById("proc_"   + id).value.trim();
         var fac = parseInt(document.getElementById("factor_" + id).value, 10);
         var hk  = document.getElementById("hk_"    + id).value.trim();
-        if (!p)               { alert("Row " + (i+1) + ": Process name required."); return; }
-        if (isNaN(fac)||fac<1||fac>20) { alert("Row " + (i+1) + ": Factor must be 1-20."); return; }
-        if (!hk)              { alert("Row " + (i+1) + ": Hotkey required."); return; }
+        if (!p)               { alert("Row " + (i+1) + ": Enter a process name."); return; }
+        if (isNaN(fac)||fac<1||fac>20) { alert("Row " + (i+1) + ": The factor must be a whole number from 1 to 20."); return; }
+        if (!hk)              { alert("Row " + (i+1) + ": Set a hotkey."); return; }
         lines += "[Entry" + (i+1) + "]\r\nTargetProcess=" + p +
                  "\r\nBoostFactor=" + fac + "\r\nHotkey=" + hk + "\r\n";
     }
+    lines += readOtherSections();
     try {
         var f = fso.CreateTextFile(INI_PATH, true, true);
         f.Write(lines);
         f.Close();
-        document.getElementById("status").innerText = "✓ Saved. Changes will be automatically applied.";
+        document.getElementById("status").innerText = "✓ Saved. The script applies the changes automatically.";
         setTimeout(function(){ window.close(); }, 900);
     } catch(ex) { alert("Save failed: " + ex.message); }
 }
